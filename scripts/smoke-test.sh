@@ -21,20 +21,24 @@ grep -qF "cli-drive@$cli_ver" <<<"$version"
 help="$(run "$image" --help)"
 grep -qF 'filesystem upload' <<<"$help"
 
-# Runs until the login link appears, which also covers key and pass setup on an empty volume.
-login="$(run --entrypoint timeout "$image" 60 /usr/local/bin/entrypoint.sh login 2>&1 || true)"
-grep -qF 'https://account.proton.me/' <<<"$login"
-
-run --entrypoint bash "$image" -c 'echo probe | pass insert -m probe >/dev/null'
-[ "$(run --entrypoint pass "$image" show probe)" = probe ]
-
-# docker stop has to end a waiting login right away. 137 means it had to be killed.
-id="$(docker run -d --platform "$platform" -v "$volume:/state" "$image" login)"
-sleep 5
+# On an empty volume this also covers the key and pass setup.
+id="$(docker run -d --platform "$platform" --read-only --cap-drop ALL \
+  --security-opt no-new-privileges:true --tmpfs /tmp:rw,noexec,nosuid,size=256m \
+  -v "$volume:/state" "$image" login)"
+for _ in {1..60}; do
+  login="$(docker logs "$id" 2>&1)"
+  [[ "$login" == *https://account.proton.me/* ]] && break
+  sleep 1
+done
+# A waiting login has to stop when asked. 137 means it had to be killed.
 docker stop -t 20 "$id" >/dev/null
 code="$(docker inspect -f '{{.State.ExitCode}}' "$id")"
 docker rm "$id" >/dev/null
+[[ "$login" == *https://account.proton.me/* ]]
 [ "$code" != 137 ]
+
+run --entrypoint bash "$image" -c 'echo probe | pass insert -m probe >/dev/null'
+[ "$(run --entrypoint pass "$image" show probe)" = probe ]
 
 # Without a session the upload has to fail, not report success.
 if run -v "$PWD:/source:ro" -e PROTON_TARGET_PATH=/my-files/test "$image" backup; then
