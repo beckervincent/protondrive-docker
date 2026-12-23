@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HADOLINT: docker.io/hadolint/hadolint@sha256:60a367c4f6679361127a2ab02bf783bbcea8f08bc6abc244416824423861c92b
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint
+        run: |
+          docker run --rm -i "$HADOLINT" <Dockerfile
+          shellcheck docker/*.sh scripts/*.sh
+          cp .env.example .env
+          BACKUP_IMAGE=example docker compose config -q
+
+      - name: Build and test
+        run: |
+          curl -fsSL -o versions.json https://proton.me/download/drive/cli/version.json
+          ver="$(jq -r '[.Releases[] | select(.CategoryName == "Stable")] | sort_by(.Version | split(".") | map(tonumber)) | last | .Version' versions.json)"
+          sha512="$(jq -r --arg ver "$ver" '.Releases[] | select(.Version == $ver) | .Files[] | select(.Platform == "linux/x64") | .Sha512CheckSum' versions.json)"
+          docker build -t candidate --build-arg CLI_VER="$ver" --build-arg CLI_ARCH=x64 --build-arg CLI_SHA512="$sha512" .
+          scripts/smoke-test.sh candidate linux/amd64 "$ver"

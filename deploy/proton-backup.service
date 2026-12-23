@@ -1,0 +1,9 @@
+[Unit]
+Description=Proton Drive backup
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker compose -f /etc/proton-backup/compose.yaml run --rm backup backup

@@ -1,0 +1,26 @@
+name: Something's broken
+description: A backup fails, the login doesn't work, that kind of thing
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the command you ran. Please remove login links and private file names.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `docker run --rm beckervincent/protondrive-docker version`
+  - type: input
+    id: system
+    attributes:
+      label: Where are you running it?
+      placeholder: Debian 13, Synology DS920+, Raspberry Pi 5

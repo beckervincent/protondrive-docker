@@ -1,0 +1,37 @@
+name: protondrive
+
+services:
+  backup:
+    # The update script fills in BACKUP_IMAGE with an exact digest. Without it you get latest.
+    image: ${BACKUP_IMAGE:-docker.io/beckervincent/protondrive-docker:latest}
+    user: "1000:1000"
+
+    volumes:
+      # Your Proton login lives here. Anyone who can read this volume can use your Drive.
+      - ${STATE_DIR:-state}:/state
+      # The folder you want backed up. Read-only, so the container can't touch your files.
+      - ${BACKUP_SRC_DIR:?set BACKUP_SRC_DIR in .env}:/source:ro
+
+    environment:
+      BACKUP_SRC_DIR: /source
+      # This folder has to exist in Proton Drive before the first backup.
+      PROTON_TARGET_PATH: ${PROTON_TARGET_PATH:?set PROTON_TARGET_PATH in .env}
+      KEYRING_DIR: /state/keyring
+      CACHE_DIR: /state/cache
+      GNUPGHOME: /state/keyring/.gnupg
+      PASSWORD_STORE_DIR: /state/keyring/.password-store
+      PROTON_DRIVE_CACHE_DIR: /state/cache
+
+    # Locked down on purpose. A backup needs none of what is taken away here.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=256m"]
+
+    # Plenty for normal use. Raise it if big uploads get killed.
+    mem_limit: 2g
+    cpus: "2.0"
+
+volumes:
+  state:
+    name: protondrive-state

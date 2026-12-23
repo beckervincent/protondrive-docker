@@ -1,0 +1,248 @@
+name: release
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - docker/**
+      - scripts/backup.sh
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  BASE_TAG: docker.io/library/debian:trixie-slim
+  IMAGE: docker.io/beckervincent/protondrive-docker
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Compares what is on Docker Hub with the newest Proton CLI and Debian base.
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      needed: ${{ steps.plan.outputs.needed }}
+      ver: ${{ steps.plan.outputs.ver }}
+      tag: ${{ steps.plan.outputs.tag }}
+      base: ${{ steps.plan.outputs.base }}
+      base_digest: ${{ steps.plan.outputs.base_digest }}
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - name: Look for updates
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # Prints nothing when the tag does not exist and fails on any other registry error.
+          inspect() {
+            local out
+            if out="$(docker buildx imagetools inspect "$1" --format "$2" 2>&1)"; then
+              printf '%s\n' "$out"
+            elif [[ "$out" != *"not found"* ]]; then
+              echo "$out" >&2
+              return 1
+            fi
+          }
+
+          base_digest="$(inspect "$BASE_TAG" '{{.Manifest.Digest}}')"
+          [[ "$base_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          curl -fsSL --proto '=https' --retry 3 -o versions.json https://proton.me/download/drive/cli/version.json
+          ver="$(jq -r '[.Releases[] | select(.CategoryName == "Stable")] | sort_by(.Version | split(".") | map(tonumber)) | last | .Version' versions.json)"
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+          builds='[]'
+          for arch in x64 arm64; do
+            sha512="$(jq -r --arg ver "$ver" --arg platform "linux/$arch" \
+              '.Releases[] | select(.Version == $ver) | .Files[] | select(.Platform == $platform) | .Sha512CheckSum' versions.json)"
+            [[ "$sha512" =~ ^[0-9a-f]{128}$ ]]
+            platform=linux/amd64
+            [ "$arch" = x64 ] || platform=linux/arm64
+            builds="$(jq -c --arg arch "$arch" --arg sha512 "$sha512" --arg platform "$platform" \
+              '. + [{arch: $arch, sha512: $sha512, platform: $platform}]' <<<"$builds")"
+          done
+
+          live="$(inspect "$IMAGE:latest" '{{json (index .Image "linux/amd64")}}')"
+          published=''
+          if [ -n "$live" ]; then
+            published="$(jq -r '.config.Labels | "\(.["org.opencontainers.image.version"]) \(.["org.opencontainers.image.base.digest"])"' <<<"$live")"
+          fi
+
+          needed=true
+          if [ "$EVENT" = schedule ] && [ "$published" = "$ver $base_digest" ]; then
+            needed=false
+          fi
+
+          # Version tags are locked on Docker Hub, so a rebuild or a retry after a partial push needs a new one.
+          tag="$ver"
+          if [ "$needed" = true ]; then
+            for name in "$ver" "$ver-x64" "$ver-arm64"; do
+              if [ -n "$(inspect "$IMAGE:$name" '{{.Manifest.Digest}}')" ]; then
+                tag="$ver-$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+              fi
+            done
+          fi
+
+          {
+            echo "needed=$needed"
+            echo "ver=$ver"
+            echo "tag=$tag"
+            echo "base=$BASE_TAG@$base_digest"
+            echo "base_digest=$base_digest"
+            echo "builds=$builds"
+          } >>"$GITHUB_OUTPUT"
+          echo "published: ${published:-nothing}"
+          echo "wanted: $ver $base_digest"
+          echo "needed: $needed, tag: $tag"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        build: ${{ fromJSON(needs.plan.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          cache-image: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          platforms: ${{ matrix.build.platform }}
+          pull: true
+          load: true
+          provenance: false
+          tags: candidate
+          build-args: |
+            BASE_IMAGE=${{ needs.plan.outputs.base }}
+            CLI_VER=${{ needs.plan.outputs.ver }}
+            CLI_ARCH=${{ matrix.build.arch }}
+            CLI_SHA512=${{ matrix.build.sha512 }}
+          labels: |
+            org.opencontainers.image.title=protondrive-docker
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.ver }}
+            org.opencontainers.image.base.name=${{ env.BASE_TAG }}
+            org.opencontainers.image.base.digest=${{ needs.plan.outputs.base_digest }}
+
+      - name: Smoke test
+        env:
+          PLATFORM: ${{ matrix.build.platform }}
+          CLI_VER: ${{ needs.plan.outputs.ver }}
+        run: scripts/smoke-test.sh candidate "$PLATFORM" "$CLI_VER"
+
+      - name: Save image
+        run: docker save candidate | gzip >image.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.build.arch }}
+          path: image.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  # The only job that can read the Docker Hub token. It runs no code from the checkout or the image.
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: dockerhub-release
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.HUB_USER }}
+          password: ${{ secrets.HUB_TOKEN }}
+
+      - name: Push
+        id: push
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          sources=()
+          for arch in x64 arm64; do
+            docker load -i "image-$arch/image.tar.gz"
+            docker tag candidate "$IMAGE:$TAG-$arch"
+            docker push "$IMAGE:$TAG-$arch"
+            sources+=("$IMAGE:$TAG-$arch")
+          done
+          docker buildx imagetools create -t "$IMAGE:$TAG" "${sources[@]}"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE@$digest"
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+  attest:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: index.docker.io/beckervincent/protondrive-docker
+          subject-digest: ${{ needs.publish.outputs.digest }}
+
+  notes:
+    needs: [plan, publish, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VER: ${{ needs.plan.outputs.ver }}
+          BASE: ${{ needs.plan.outputs.base }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          {
+            echo "Proton Drive CLI $VER for amd64 and arm64."
+            echo
+            echo '```'
+            echo "docker pull ${IMAGE#docker.io/}:$TAG"
+            echo '```'
+            echo
+            echo "Digest: \`$DIGEST\`"
+            echo
+            echo "Base: \`$BASE\`"
+          } >notes.md
+          cat notes.md >>"$GITHUB_STEP_SUMMARY"
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
