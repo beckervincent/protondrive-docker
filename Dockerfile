@@ -19,7 +19,7 @@ RUN : "${CLI_VER:?build arg required}" "${CLI_ARCH:?build arg required}" "${CLI_
       *) echo "CLI_ARCH ${CLI_ARCH} does not match the image platform" >&2; exit 1 ;; \
     esac; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg pass; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg pass tini; \
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o /usr/local/bin/proton-drive \
       "https://proton.me/download/drive/cli/${CLI_VER}/linux-${CLI_ARCH}/proton-drive"; \
     echo "${CLI_SHA512}  /usr/local/bin/proton-drive" | sha512sum -c -; \
@@ -46,4 +46,5 @@ ENV PROTON_DRIVE_CREDENTIALS_STORE=pass \
     BACKUP_SRC_DIR=/source
 
 USER 1000:1000
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+# The CLI ignores Ctrl+C and docker stop when it runs as PID 1.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]

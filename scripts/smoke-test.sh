@@ -28,6 +28,14 @@ grep -qF 'https://account.proton.me/' <<<"$login"
 run --entrypoint bash "$image" -c 'echo probe | pass insert -m probe >/dev/null'
 [ "$(run --entrypoint pass "$image" show probe)" = probe ]
 
+# docker stop has to end a waiting login right away. 137 means it had to be killed.
+id="$(docker run -d --platform "$platform" -v "$volume:/state" "$image" login)"
+sleep 5
+docker stop -t 20 "$id" >/dev/null
+code="$(docker inspect -f '{{.State.ExitCode}}' "$id")"
+docker rm "$id" >/dev/null
+[ "$code" != 137 ]
+
 # Without a session the upload has to fail, not report success.
 if run -v "$PWD:/source:ro" -e PROTON_TARGET_PATH=/my-files/test "$image" backup; then
   echo "backup succeeded without a login" >&2
