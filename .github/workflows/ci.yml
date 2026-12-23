@@ -37,3 +37,9 @@ jobs:
           sha512="$(jq -r --arg ver "$ver" '.Releases[] | select(.Version == $ver) | .Files[] | select(.Platform == "linux/x64") | .Sha512CheckSum' versions.json)"
           docker build -t candidate --build-arg CLI_VER="$ver" --build-arg CLI_ARCH=x64 --build-arg CLI_SHA512="$sha512" .
           scripts/smoke-test.sh candidate linux/amd64 "$ver"
+
+      - name: Run through compose
+        env:
+          BACKUP_IMAGE: candidate
+          BACKUP_SRC_DIR: ${{ github.workspace }}
+        run: docker compose run --rm backup version
