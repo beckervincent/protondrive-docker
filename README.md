@@ -80,6 +80,8 @@ All of them work on amd64 and arm64, and Docker picks the right one. You'll also
 
 Every day a job checks for a new CLI or a new Debian base image, and if there is one, it builds, tests and publishes it. Docker won't update a copy you already have, so run `docker pull beckervincent/protondrive-docker` now and then, or use the updater from the runbook.
 
+The same images are on GitHub too. Use `ghcr.io/beckervincent/protondrive-docker` if you'd rather not pull from Docker Hub.
+
 ## Where your login is stored
 
 In the `protondrive-state` volume, encrypted with a GPG key that sits right next to it. Nobody is around to type a passphrase at 2 am, so the key doesn't have one. In practice that means whoever can read the volume can get into your Drive. Treat it like an SSH key.

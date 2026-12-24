@@ -21,6 +21,7 @@ concurrency:
 env:
   BASE_TAG: docker.io/library/debian:trixie-slim
   IMAGE: docker.io/beckervincent/protondrive-docker
+  GHCR_IMAGE: ghcr.io/beckervincent/protondrive-docker
 
 defaults:
   run:
@@ -218,8 +219,30 @@ jobs:
           subject-name: index.docker.io/beckervincent/protondrive-docker
           subject-digest: ${{ needs.publish.outputs.digest }}
 
+  ghcr:
+    needs: [plan, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Copy from Docker Hub
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          docker buildx imagetools create -t "$GHCR_IMAGE:$TAG" -t "$GHCR_IMAGE:latest" "$IMAGE@$DIGEST"
+          copied="$(docker buildx imagetools inspect "$GHCR_IMAGE:$TAG" --format '{{.Manifest.Digest}}')"
+          [ "$copied" = "$DIGEST" ]
+
   notes:
-    needs: [plan, publish, attest]
+    needs: [plan, publish, attest, ghcr]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -238,6 +261,7 @@ jobs:
             echo
             echo '```'
             echo "docker pull ${IMAGE#docker.io/}:$TAG"
+            echo "docker pull $GHCR_IMAGE:$TAG"
             echo '```'
             echo
             echo "Digest: \`$DIGEST\`"
