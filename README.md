@@ -36,7 +36,7 @@ docker run --rm \
 
 Your files show up in Proton Drive under `Backups/source`. The third line isn't required, but it takes away everything a backup doesn't need, so I'd leave it in.
 
-To run it every night, put that last command in your crontab.
+To run it every night, put that last command in your crontab. Add `--pull always` right after `docker run` and it gets the newest image each time.
 
 ## With compose
 
@@ -76,11 +76,11 @@ Tags match the Proton Drive CLI version inside.
 | `0.9.0` | That CLI version. Locked on Docker Hub, never changes. |
 | `0.9.0-20270115.42` | Same CLI, rebuilt later because Debian shipped fixes. Also locked. |
 
-All of them work on amd64 and arm64, and Docker picks the right one. You'll also see tags ending in `-x64` and `-arm64`, those are the same images split up.
+All of them work on amd64 and arm64, and Docker picks the right one. On Docker Hub you'll also see tags ending in `-x64` and `-arm64`, those are the same images split up.
 
-Every day a job checks for a new CLI or a new Debian base image, and if there is one, it builds, tests and publishes it. Docker won't update a copy you already have, so run `docker pull beckervincent/protondrive-docker` now and then, or use the updater from the runbook.
+Every day a job checks for a new CLI or a new Debian base image, and if there is one, it builds, tests and publishes it. Docker won't update a copy you already have, so use `--pull always`, run `docker compose pull` before a backup, or set up the updater from the runbook.
 
-The same images are on GitHub too. Use `ghcr.io/beckervincent/protondrive-docker` if you'd rather not pull from Docker Hub.
+The same images are on GitHub too. Use `ghcr.io/beckervincent/protondrive-docker` if you'd rather not pull from Docker Hub. Tags aren't locked there, so pin a digest if that matters to you.
 
 ## Where your login is stored
 
